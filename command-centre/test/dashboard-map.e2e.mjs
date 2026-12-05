@@ -36,6 +36,64 @@ before(async () => {
 });
 after(async () => { await browser?.close(); gateway?.closeAllConnections?.(); gateway?.close(); platform?.closeAllConnections?.(); platform?.close(); });
 
+test('Helio keeps the selected anomaly through Dashboard, Overview, and agent reply links', async () => {
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  const targets = [7,8,9,10,11,12].map(n => 'INV-09.PV' + String(n).padStart(2,'0'));
+  const incident = {incident_id:'INC-0001', title:'Low output', targets, status:'investigating', assignee:'platform_engineer'};
+  const time = '2026-12-05T10:25:00+08:00';
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  try {
+    // Exercise the actual scene picks and iframe handlers without painting two GPU scenes in CI.
+    await page.addInitScript(() => { window.__vsfPaused = true; });
+    page.setDefaultTimeout(60000);
+    await page.route('**/health', r => r.fulfill({json:{ok:true, playback:{time,paused:true,speed:1}}}));
+    await page.route('**/api/v1/incidents?*', r => r.fulfill({json:{ok:true,data:{items:[incident]}}}));
+    await page.route('**/api/v1/incidents/INC-0001', r => r.fulfill({json:{ok:true,data:{...incident,timeline:[]}}}));
+    await page.route('**/api/v1/analytics/anomalies?*', r => r.fulfill({json:{ok:true,data:{items:[
+      {anomaly_id:'ANO-0001',incident_id:incident.incident_id,rule:'Below baseline',targets,detected_at:time}
+    ]}}}));
+    await page.route('**/agent/**', r => r.fulfill({json:r.request().url().includes('/chat/pe/messages')
+      ? {turns:[{request:{id:'q',text:'Which case?',farm_time:time},reply:{text:'INC-0001 includes INV-09.PV10.',farm_time:time}}]}
+      : {items:[],turns:[]}}));
+    await page.goto(base + '/helio.html', {waitUntil:'domcontentloaded'});
+    await page.locator('body.live').waitFor({state:'attached'});
+    const tab = name => page.locator('button[data-tab="' + name + '"]').evaluate(b => b.click());
+    const overview = page.frameLocator('#tfarm'), dash = page.frameLocator('#tdash');
+    await tab('dashboard');
+    await dash.locator('#evl li').filter({hasText:'ANO-0001'}).evaluate(el => el.click(), undefined, {timeout:90000});
+    await dash.locator('#iName').filter({hasText:targets[0]}).waitFor({state:'attached'});
+    await dash.frameLocator('#mapFrame').locator('#cName').filter({hasText:targets[0]}).waitFor({state:'attached'});
+    await tab('overview');
+    await overview.locator('#clock').filter({hasText:/10:25.*INC-0001.*investigating/}).waitFor({state:'attached'});
+    await overview.locator('#cName').filter({hasText:targets[0]}).waitFor({state:'attached'});
+    await overview.locator('body').evaluate(() => window.__vsf.openInfo({kind:'string',id:'INV-09.PV09'}));
+    await tab('dashboard');
+    await dash.locator('#iName').filter({hasText:targets[2]}).waitFor({state:'attached'});
+    await dash.locator('#iAsk').evaluate(b => b.click());
+    await page.locator('#agHead').getByText('Platform Engineer').waitFor();
+    assert.match(await page.locator('#agInput').inputValue(), /INC-0001.*INV-09.PV07–PV12/);
+    assert.match(await page.locator('#agCaseContext').textContent(), /10:25.*INC-0001.*investigating/);
+    await page.locator('[data-case-ref="INV-09.PV10"]').click();
+    await overview.locator('#cName').filter({hasText:targets[3]}).waitFor({state:'attached'});
+    await overview.getByRole('button', {name:'Ask about this'}).evaluate(b => b.click());
+    await page.locator('#agHead').getByText('Platform Engineer').waitFor();
+    await page.locator('[data-case-ref="INC-0001"]').click();
+    await dash.locator('#hInc').filter({hasText:/INC-0001.*investigating/}).waitFor();
+    incident.status = 'resolved';
+    await dash.locator('#hInc').filter({hasText:/INC-0001.*resolved/}).waitFor();
+    await tab('overview');
+    await overview.locator('#clock').filter({hasText:/10:25.*INC-0001.*resolved/}).waitFor();
+    await tab('agents');
+    assert.match(await page.locator('#agCaseContext').textContent(), /10:25.*INC-0001.*resolved/);
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    const view = await Promise.all(page.frames().map(f => f.evaluate(() =>
+      [...document.querySelectorAll('#clock,#hClock,#cName,#iName,#hInc,#agCaseContext')].map(el => el.id + '=' + el.textContent).join(' '))));
+    throw new Error(`${error.message}\nPage errors: ${errors.join(', ')}\n${view.join('\n')}`, {cause:error});
+  } finally { await page.close(); }
+});
+
 test('the Live 3D plant is the realistic farm in dashboard mode, with chips, and a click opens the dashboard details', async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = []; page.on('pageerror', (e) => errors.push(e.message));

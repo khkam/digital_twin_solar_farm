@@ -46,9 +46,12 @@ function frame() {
   if (!zoneEl.hidden) place(zoneEl, zoneAnchor);
   if (!hotEl.hidden) place(hotEl, tmp.copy(hotspot.position).add(new V3(0, 1.4, 0)));
   if (!crewEl.hidden && tech.anchor) place(crewEl, tech.anchor);
-  const ms = clock.nowMs();
+  const ms = shellFarmTime ?? clock.nowMs();
   const cs = ms == null ? 'connecting…' : `${dayLabel(ms)} · ${hhmm(ms)}`;
-  if (cs !== lastClock) { $('clock').textContent = cs; lastClock = cs; }
+  const label = [cs, mapSelection?.incidentId, mapSelection?.status].filter(Boolean).join(' · ');
+  if (label !== lastClock) {
+    $('clock').textContent = label; lastClock = label;
+  }
   const ac = store.realtime && store.realtime.ac_power_kw;
   const kw = ac == null ? '— kW' : Math.round(ac).toLocaleString('en-US') + ' kW';
   if (kw !== lastKw) { $('kw').textContent = kw; lastKw = kw; }

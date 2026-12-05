@@ -3,6 +3,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const { chipText, pickToInfo, infoToPick, MAP_SRC } = await import('../src/shared/mapLink.js');
+const {caseSelection, equipmentInfo, selectionForPick, selectionLabel} = await import('../src/shared/mapLink.js');
+
+test('case selection preserves the picked string and the full recorded scope', () => {
+  const targets = ['STR-09-07', 'INV-09.PV08', 'INV-09.PV09'];
+  const record = {incident_id:'INC-0001', targets, status:'investigating', assignee:'platform_engineer'};
+  const pv08 = equipmentInfo('INV-09.PV08');
+  const info = selectionForPick(pv08, [record]);
+  assert.deepEqual(infoToPick(info), {string:'INV-09.PV08'});
+  assert.equal(selectionLabel(info), 'INC-0001 · INV-09.PV07–PV09 · investigating');
+  assert.equal(caseSelection(record).j, 6);
+  assert.equal(caseSelection({incident_id:'INC-0002'}).type, 'incident');
+  assert.equal(selectionForPick(pv08, [record, {...record, incident_id:'INC-0002'}]).incidentId, null);
+  assert.equal(selectionForPick(equipmentInfo('INV-10'), [record], 'INC-0001').incidentId, null);
+  assert.equal(equipmentInfo('INV-00.PV19'), null);
+});
 
 test('the chips read the live device values', () => {
   assert.equal(chipText.emi({ irradiance_w_m2: 639.0 }), 'EMI-01 · 639 W/m²');

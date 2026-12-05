@@ -13,14 +13,20 @@ function heatColor(r) {
   if (r >= 0.85) return c.copy(HEAT_MID).lerp(HEAT_OK, Math.min(1, (r - 0.85) / 0.15));
   return c.copy(HEAT_LOW).lerp(HEAT_MID, Math.max(0, (r - 0.6) / 0.25));
 }
-function dashPick(p) {
+let mapSelection = null, shellFarmTime = null;
+function dashPick(p, info = null, silent = false) {
+  mapSelection = info;
   // the camera goes there; the dashboard shows the details
-  if (p && p.string) openInfo({ kind: 'string', id: p.string });
-  else if (p && p.inverter) openInfo({ kind: 'inverter', id: p.inverter });
-  else if (p && p.emi) openInfo({ kind: 'emi', id: 'EMI-01' });
-  else if (p && (p.ess || p.meter)) { const c = dashChips.find((x) => x.el.classList.contains(p.ess ? 'ess' : 'grid')); focus = { point: c.p.clone(), t: 0, dist: 18 }; homeAnim = null; }
-  else closeCard();
-  parent.postMessage({ type: 'vsf:map-select', info: pickToInfo(p) }, location.origin);
+  if (p && p.string) openInfo({ kind: 'string', id: p.string, module: info?.module,
+    scope: info?.targets?.map(t => t.replace(/\.M\d+$/, '')).filter(t => parseStr(t)) }, false);
+  else if (p && p.inverter) openInfo({ kind: 'inverter', id: p.inverter }, false);
+  else if (p && p.emi) openInfo({ kind: 'emi', id: 'EMI-01' }, false);
+  else if (p && (p.ess || p.meter)) {
+    const point = p.ess ? new V3(-16.5, 4.5, 23) : new V3(-42, 7.6, 23);
+    closeCard(false); focus = { point, t: 0, dist: 18 }; homeAnim = null;
+  }
+  else closeCard(false);
+  if (!silent) parent.postMessage({ type: 'vsf:map-select', info: pickToInfo(p) }, location.origin);
 }
 if (DASH) {
   document.body.classList.add('dash');
@@ -46,16 +52,28 @@ body.dash .site{display:none!important}
   };
   for (const k of ['telemetry', 'emi', 'ess', 'meter', 'inverters']) bus.on('store:' + k, paint);
   paint();
+}
+if (!DASH && parent !== window) {
+  const ask = document.createElement('button');
+  ask.type = 'button'; ask.textContent = 'Ask about this'; ask.className = 'ib';
+  ask.addEventListener('click', () => parent.postMessage({type:'vsf:ask-agent'}, location.origin));
+  $('cInfo').after(ask);
+  const style = document.createElement('style');
+  style.textContent = '#card:not(.info) #cInfo + button{display:none}';
+  document.head.append(style);
+}
+if (DASH || parent !== window) {
   addEventListener('message', (e) => {
     const m = e.data;
     if (e.origin !== location.origin || e.source !== parent || !m || m.type !== 'vsf:map') return;
+    if (Number.isFinite(m.farmTime)) shellFarmTime = m.farmTime;
     if (m.mode) { mapMode = m.mode === 'heat' ? 'heat' : 'panel'; paintStrings(); }
     if (m.focus === 'all') { cardAgent = null; cardInfo = null; card.classList.remove('open', 'info'); focus = null; homeAnim = { t: 0 }; }
     if (m.focus === 'issue') {
       const at = zone.visible ? zoneAnchor.clone() : hotspot.visible ? hotspot.position.clone() : null;
       if (at) { focus = { point: at, t: 0, dist: 30 }; homeAnim = null; }
     }
-    if (m.select) dashPick(infoToPick(m.select));
+    if ('select' in m) dashPick(infoToPick(m.select), m.select, !!m.silent);
     if (m.clear) closeCard();
   });
   parent.postMessage({ type: 'vsf:map-ready' }, location.origin);

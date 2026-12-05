@@ -2,8 +2,12 @@
 // Dashboard its live dashboard (dashboard.html); both show the platform's events and the solar-agents agents at work.
 // Helio has no agents or story of its own: without the platform behind the gateway it says the agents are offline.
 import CSS from './helio.css';
-import {mountAgents,askAgent} from './agents.js';
+import {mountAgents,askAgent,setAgentContext} from './agents.js';
 import {showStory,leaveStory,playAllStories,demoSeconds} from './stories.js';
+import {api,items} from '../../command-centre/src/shared/api.js';
+import {clock} from '../../command-centre/src/shared/clock.js';
+import {agentKey} from '../../command-centre/src/shared/store.js';
+import {equipmentInfo,equipmentId,caseSelection,selectionForPick,selectionLabel} from '../../command-centre/src/shared/mapLink.js';
 import {STORIES,STORY_ORDER} from './story.js';
 
 const $=id=>document.getElementById(id);
@@ -61,15 +65,73 @@ function render(){
     if(known)try{f.contentWindow.postMessage({type:"vsf:dashboard-open"},ORIGIN)}catch{}
   }
 }
+// The Helio shell owns the live selection. An iframe may be mounted after the pick.
+let selection = null, revision = 0, publishedMinute = null;
+function publish(message) {
+  for (const id of ['tfarm','tdash']) $(id)?.contentWindow?.postMessage({type:'vsf:map', ...message}, ORIGIN);
+}
+function setSelection(info) {
+  revision++;
+  selection = info;
+  publish({select:info, silent:true});
+  setAgentContext(info, clock.nowMs());
+}
+function tick() {
+  const ms = clock.nowMs();
+  if (ms == null || Math.floor(ms / 60000) === publishedMinute) return;
+  publishedMinute = Math.floor(ms / 60000);
+  publish({farmTime:ms});
+  setAgentContext(selection, ms);
+}
+async function resolveSelection(info) {
+  const seq = revision;
+  if (!info) return;
+  try {
+    let next;
+    if (info.incidentId) {
+      const record = await api.incident(info.incidentId);
+      if (record?.incident_id !== info.incidentId) return;
+      next = caseSelection(record, info.type === 'incident' ? null : equipmentInfo(equipmentId(info)));
+    } else if (equipmentId(info)) {
+      const records = items(await api.incidents({status:'open'}));
+      next = selectionForPick(info, records);
+      if (!next.incidentId) return;
+    }
+    if (seq === revision && next && JSON.stringify(next) !== JSON.stringify(info)) setSelection(next);
+  } catch { /* Keep the last confirmed case while the platform reconnects. */ }
+}
 function selectStory(id){S.tab="story";S.story=id;render()}
 addEventListener("message",e=>{
   if(e.origin!==location.origin||!e.data)return;
+  const farm = $('tfarm')?.contentWindow, dash = $('tdash')?.contentWindow;
+  if (e.source !== farm && e.source !== dash) return;
+  if (e.data.type === 'vsf:map-ready') {
+    e.source.postMessage({type:'vsf:map', select:selection, silent:true, farmTime:clock.nowMs()}, ORIGIN); return;
+  }
+  if (e.data.type === 'vsf:map-select') {
+    let info = e.data.info;
+    if (info && !info.incidentId && selection?.incidentId) {
+      const prior = {incident_id:selection.incidentId,targets:selection.targets,status:selection.status,assignee:selection.assignee};
+      info = selectionForPick(info, [prior], selection.incidentId);
+    }
+    setSelection(info); void resolveSelection(info); return;
+  }
   if(e.data.type==="vsf:dashboard-close"){S.tab="overview";render()}
   // the dashboard's "Ask about this": open the Agents tab on that agent with the question in the box
-  if(e.data.type==="vsf:ask-agent"&&S.live){S.tab="agents";render();askAgent(String(e.data.agent),String(e.data.text||""))}
+  if(e.data.type==="vsf:ask-agent"&&S.live){S.tab="agents";render();askAgent(agentKey(selection?.assignee) || e.data.agent || 'pe',
+    e.data.text || 'What is happening with ' + selectionLabel(selection) + '?')}
 });
 document.addEventListener("click",e=>{
   const b=e.target.closest("button");if(!b)return;
+  if (b.dataset.caseRef) {
+    const ref = b.dataset.caseRef;
+    const info = equipmentInfo(ref);
+    S.tab = info && !['ess','meter'].includes(info.type) ? 'overview' : 'dashboard';
+    render();
+    const prior = selection?.incidentId ? [{incident_id:selection.incidentId, targets:selection.targets,status:selection.status,assignee:selection.assignee}] : [];
+    setSelection(info ? selectionForPick(info, prior, selection?.incidentId) : caseSelection({incident_id:ref}));
+    void resolveSelection(selection); return;
+  }
   if(b.id==="sbtog"){setSidebar(!document.body.classList.contains("sbo"));return}
   if(b.id==="retry"){location.reload();return}
   if(b.id==="playAllStories"&&S.live){playAllStories(selectStory);return}
@@ -86,6 +148,10 @@ function checkLive(){
 }
 boot.step(.6,"Connecting to the platform");
 S.live=await checkLive();
+if (S.live) {
+  clock.start(); setInterval(tick, 300);
+  setInterval(() => resolveSelection(selection), 5000);
+}
 document.body.classList.toggle("live",S.live);
 boot.step(.9,S.live?"Waking the agents":"The agents are offline");
 render();

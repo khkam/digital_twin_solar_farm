@@ -99,16 +99,23 @@ function openCard(a) {
   $('cClose').focus({ preventScroll: true });
   $('hint').classList.add('gone');
 }
-function openInfo(target) {
+function openInfo(target, notify = true) {
+  if (notify && !DASH && parent !== window) {
+    const info = pickToInfo({ [target.kind]: target.id });
+    if (info && target.module) info.module = target.module;
+    parent.postMessage({ type: 'vsf:map-select', info }, location.origin);
+  }
   cardAgent = null; cardInfo = target; homeAnim = null;
-  const p = target.kind === 'emi' ? EMI_POS.clone().setY(5) : target.kind === 'inverter' ? inv(target.id).position.clone().add(new V3(0, 1, 0)) : stringsBox([target.id]).getCenter(new V3());
-  focus = { point: p, t: 0, dist: target.kind === 'emi' ? 16 : 22 };
+  const p = target.kind === 'emi' ? EMI_POS.clone().setY(5) : target.kind === 'inverter' ? inv(target.id).position.clone().add(new V3(0, 1, 0)) : stringsBox(target.scope?.length ? target.scope : [target.id]).getCenter(new V3());
+  const extent = target.scope?.length > 1 ? stringsBox(target.scope).getSize(new V3()).length() : 0;
+  focus = { point: p, t: 0, dist: target.kind === 'emi' ? 16 : Math.max(22, extent * 1.4) };
   card.classList.add('open', 'info'); card.setAttribute('aria-hidden', 'false');
   renderInfo();
   $('hint').classList.add('gone');
 }
-function closeCard() {
+function closeCard(notify = true) {
   if (!cardAgent && !cardInfo) return;
+  if (notify && cardInfo && parent !== window) parent.postMessage({type:'vsf:map-select', info:null}, location.origin);
   cardAgent = null; cardInfo = null; focus = null; homeAnim = { t: 0 };
   card.classList.remove('open', 'info'); card.setAttribute('aria-hidden', 'true');
   selBox.visible = false;
@@ -198,7 +205,7 @@ async function renderInfo() {
   $('cAvatar').textContent = 'PV'; $('cName').textContent = t.id; $('cRole').textContent = `String · 22 × 580 W · ${iid}`;
   $('cBlurb').textContent = s.status === 'low' && s.low_since ? `Below baseline since ${tsHHMM(s.low_since)}.` : '';
   $('cStatus').innerHTML = `<span class="pill" style="--p:${tone[1]}"><span></span>${tone[0]}</span><span class="task">${s.comparable === false ? 'Not comparable right now (low light, limit or offline)' : ''}</span>`;
-  selectStrings([t.id]);
+  selectStrings(t.scope?.length ? t.scope : [t.id]);
   const base = `<dl class="kv2">
     <div><dt>Current</dt><dd>${fmt(s.current_a, 2)} A</dd></div><div><dt>Voltage</dt><dd>${fmt(s.voltage_v, 0)} V</dd></div>
     <div><dt>vs peers</dt><dd>${pct(s.peer_ratio)}</dd></div><div><dt>vs own baseline</dt><dd>${pct(s.baseline_ratio)}</dd></div>
@@ -333,9 +340,13 @@ function paintHotspot() {
 }
 // zone follows the newest open incident that targets strings
 function paintZone() {
-  const inc = (store.incidents || []).filter((i) => (i.targets || []).some((t) => /\.PV\d+$/.test(normId(t)))).slice(-1)[0];
+  const cases = (store.incidents || []).filter((i) => (i.targets || []).some((t) => /\.PV\d+$/.test(normId(t))));
+  const inc = !store.replaying && mapSelection?.incidentId
+    ? {targets: mapSelection.targets || [], status: mapSelection.status}
+    : cases.at(-1);
   if (!inc) { if (!zoneHold) { zone.visible = false; zoneEl.hidden = true; } return; }
-  const ids = inc.targets.map(normId);
+  const ids = inc.targets.map(normId).filter(id => parseStr(id));
+  if (!ids.length) { zone.visible = false; zoneEl.hidden = true; return; }
   placeZone(ids);
   const ratios = ids.map((id) => { const ps = parseStr(id); return ((store.strings[invId(ps.inv)] || []).find((s) => s.string_id === id) || {}).baseline_ratio; }).filter((x) => x != null);
   const avg = ratios.length ? ratios.reduce((a, b) => a + b, 0) / ratios.length : null;

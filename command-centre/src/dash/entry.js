@@ -5,7 +5,7 @@ import { clock, hhmm, dayLabel, dateKey, isoLocal, dayStartMs, tsHHMM, localPart
 import { connectEvents, sseState } from '../shared/sse.js';
 import { clay } from '../shared/avatar.js';
 import { store, startStore, refreshers, invState, stringRatio, STATE_LABEL, fmt, money, AGENT_META, agentKey, N_INV, N_STR, AUX } from '../shared/store.js';
-import { MAP_SRC } from '../shared/mapLink.js';
+import { MAP_SRC, caseSelection, equipmentInfo, selectionForPick, selectionLabel } from '../shared/mapLink.js';
 import { profileHTML } from './agentCard.js';
 import { hotspotList, hotspotCount } from './droneResult.js';
 
@@ -25,7 +25,15 @@ function back() {
   if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'vsf:dashboard-close' }, location.origin);
   else location.href = 'index.html';
 }
-addEventListener('message', (e) => { if (e.origin === location.origin && e.data && e.data.type === 'vsf:dashboard-open') { dashOpen = true; refreshAllViews(); } });
+let farmTime = null;
+addEventListener('message', (e) => {
+  if (e.origin !== location.origin || e.source !== parent || !e.data) return;
+  const m = e.data;
+  if (m.type === 'vsf:dashboard-open') { dashOpen = true; refreshAllViews(); }
+  if (m.type !== 'vsf:map') return;
+  if (Number.isFinite(m.farmTime)) { farmTime = m.farmTime; headerClock(); }
+  if ('select' in m) selectOnMap(m.select, false);
+});
 $('srcBtn').addEventListener('click', () => { const on = document.body.classList.toggle('showsrc'); $('srcBtn').setAttribute('aria-pressed', String(on)); });
 function setOffline() { $('offline').hidden = !(clock.error && !clock.ready) && !(Object.keys(store.errors).length > 6); }
 bus.on('clock:error', setOffline); bus.on('store:telemetry', setOffline);
@@ -40,14 +48,14 @@ bus.on('clock:error', setOffline); bus.on('store:telemetry', setOffline);
 
 /* ---------------- header ---------------- */
 function headerClock() {
-  const ms = clock.nowMs();
+  const ms = farmTime ?? clock.nowMs();
   const c = $('hClock');
   if (ms == null) { c.querySelector('span').textContent = 'connecting…'; return; }
   const live = sseState.connected && !clock.error;
   c.querySelector('i').style.background = !live ? 'var(--bad)' : clock.paused ? 'var(--warn)' : 'var(--ok)';
   c.querySelector('span').textContent = `${dayLabel(ms)} · ${hhmm(ms)} · ${!live ? 'offline' : clock.paused ? 'paused' : 'live'}`;
   // countdown to the next 5-minute data point, in real seconds
-  const left = 300000 - (ms % 300000);
+  const left = 300000 - ((clock.nowMs() ?? ms) % 300000);
   const real = clock.paused ? null : left / Math.max(1, clock.speed) / 1000;
   $('cdt').textContent = real == null ? 'paused' : real > 90 ? `${Math.ceil(real / 60)} min` : `${Math.ceil(real)} s`;
   $('cd').setAttribute('stroke-dashoffset', String((left / 300000) * 50.3));
@@ -63,7 +71,7 @@ function headerStatus() {
   const ic = $('hInc');
   ic.querySelector('i').style.background = inc.length ? 'var(--warn)' : 'var(--ok)';
   ic.style.borderColor = inc.length ? 'rgba(240,162,58,.5)' : '';
-  ic.querySelector('span').textContent = inc.length ? `Agents: ${inc.length} open incident${inc.length > 1 ? 's' : ''}` : 'Agents: nothing open';
+  ic.querySelector('span').textContent = selected?.incidentId ? [selected.incidentId, selected.status].filter(Boolean).join(' · ') : inc.length ? `Agents: ${inc.length} open incident${inc.length > 1 ? 's' : ''}` : 'Agents: nothing open';
 }
 const openIncidents = () => (store.incidents || []).filter((i) => !['resolved', 'closed'].includes(i.status));
 
@@ -242,13 +250,13 @@ function ensureMap() {
     focus: (x) => post({ focus: x }),
     selectString: (b, j) => post({ select: { type: 'string', b, j } }),
     pickType: (t) => post({ select: { type: t } }),
-    clear: () => { post({ clear: true }); onSelect(null); },
+    clear: () => selectOnMap(null),
   };
 }
 addEventListener('message', (e) => {
   if (e.origin !== location.origin || !map3d || e.source !== map3d.frame.contentWindow || !e.data) return;
-  if (e.data.type === 'vsf:map-ready') map3d.post({ mode: mapMode });
-  if (e.data.type === 'vsf:map-select') onSelect(e.data.info || null);
+  if (e.data.type === 'vsf:map-ready') map3d.post({ mode: mapMode, select: selected, silent: true });
+  if (e.data.type === 'vsf:map-select') selectOnMap(selectionForPick(e.data.info, store.incidents, selected?.incidentId));
 });
 function paintMap() {
   ensureMap();
@@ -261,7 +269,15 @@ document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('clic
 }));
 document.querySelectorAll('[data-focus]').forEach((b) => b.addEventListener('click', () => { if (map3d) map3d.focus(b.dataset.focus); }));
 let selected = null, infoSeq = 0;
+function selectOnMap(info, notify = true) {
+  ensureMap();
+  map3d.post({ select: info, silent: true });
+  onSelect(info);
+  headerStatus();
+  if (notify && parent !== window) parent.postMessage({ type: 'vsf:map-select', info }, location.origin);
+}
 function onSelect(info) {
+  infoSeq++;
   selected = info;
   if (!info) { $('info').classList.remove('open'); $('info').setAttribute('aria-hidden', 'true'); return; }
   $('info').classList.add('open'); $('info').setAttribute('aria-hidden', 'false'); $('hint3d').hidden = true;
@@ -269,17 +285,21 @@ function onSelect(info) {
   if (info.type === 'inverter') { chartInv = info.b + 1; $('cInvBtn').textContent = invId(chartInv); if (cView === 'inv') drawChart(); }
   renderInfo();
 }
-$('iClose').addEventListener('click', () => { if (map3d) map3d.clear(); else onSelect(null); });
+$('iClose').addEventListener('click', () => { selectOnMap(null); });
 $('iAsk').addEventListener('click', () => {
   const s = selected; if (!s) return;
   const what = s.type === 'string' ? strId(s.b + 1, s.j + 1) : s.type === 'inverter' ? invId(s.b + 1) : s.type === 'ess' ? 'the battery' : s.type === 'meter' ? 'the grid meter' : s.type === 'emi' ? 'the weather station' : 'the drone';
   // chat with the agents is Helio's Agents tab: hand it the question
-  if (window.parent !== window) window.parent.postMessage({ type: 'vsf:ask-agent', agent: 'mgr', text: `What's going on with ${what}?` }, location.origin);
+  if (window.parent !== window) window.parent.postMessage({ type: 'vsf:ask-agent', agent: agentKey(s.assignee) || (s.incidentId || s.type === 'string' || s.type === 'inverter' ? 'pe' : 'mgr'), text: `What's going on with ${s.incidentId || s.targets?.length ? selectionLabel(s) : what}?` }, location.origin);
 });
 async function renderInfo() {
   const s = selected; if (!s) return;
   const my = ++infoSeq;
   const pill = (txt, c) => { $('iPill').textContent = txt; $('iPill').style.setProperty('--pc', c); };
+  if (s.type === 'incident') {
+    $('iKind').textContent = 'Incident'; $('iName').textContent = s.incidentId;
+    pill(s.status || 'Status unavailable', 'var(--warn)'); $('iBody').textContent = selectionLabel(s); return;
+  }
   if (s.type === 'string') {
     const id = strId(s.b + 1, s.j + 1), d = (store.strings[invId(s.b + 1)] || []).find((x) => x.string_id === id) || {};
     $('iKind').textContent = 'String · 22 × 580 W'; $('iName').textContent = id;
@@ -298,7 +318,8 @@ async function renderInfo() {
       $('mstrip').innerHTML = opts.map((o) => { const m = o.position || o.module, h = Math.max(0, Math.min(1, (o.temp_delta_c || 0) / 18)); return `<button type="button" data-m="${m}" style="background:${o.status === 'disconnected' ? '#3a4556' : `hsl(${Math.round(210 - h * 200)} ${55 + h * 35}% ${30 + h * 22}%)`}" title="M${m}">${m}</button>`; }).join('');
       const pick = (m) => { const o = opts.find((x) => (x.position || x.module) === m); if (!o) return; $('mdet').innerHTML = `<div class="kvl"><div>M${String(m).padStart(2, '0')} output<b>${fmt(o.output_power_w, 0)} W</b></div><div>vs string<b>${pct(o.peer_ratio)}</b></div><div>Temperature<b>${fmt(o.temp_c, 1)} °C</b></div><div>vs string<b>${o.temp_delta_c >= 0 ? '+' : ''}${fmt(o.temp_delta_c, 1)} °C</b></div></div>`; $('mstrip').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.m === m))); };
       $('mstrip').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => pick(+b.dataset.m)));
-      pick(opts.reduce((a, b) => ((b.temp_delta_c || 0) > (a.temp_delta_c || 0) ? b : a)).position);
+      const requested = opts.find(o => (o.position || o.module) === s.module);
+      pick(requested ? s.module : opts.reduce((a, b) => ((b.temp_delta_c || 0) > (a.temp_delta_c || 0) ? b : a)).position);
     }
   } else if (s.type === 'inverter') {
     const id = invId(s.b + 1), d = store.inverters[id] || {}, st = invState(d), list = store.strings[id] || [];
@@ -539,18 +560,27 @@ function paintForecast() {
 
 /* ---------------- alarms & findings ---------------- */
 const SEV = { critical: 'var(--bad)', major: 'var(--bad)', minor: 'var(--warn)', warning: 'var(--warn)' };
+let anomalies = [];
+let anomalyRequest = 0;
+async function loadAnomalies() {
+  const request = ++anomalyRequest;
+  try {
+    const rows = items(await api.anomalies());
+    if (request === anomalyRequest) { anomalies = rows; paintEvents(); }
+  } catch { /* Alarm and incident rows remain available. */ }
+}
 function paintEvents() {
   const alarms = store.alarms || [], inc = openIncidents();
   $('aN').textContent = alarms.length; $('aN').style.color = alarms.length ? 'var(--bad)' : 'var(--ok)';
   $('fN').textContent = inc.length;
   const rows = [
-    ...alarms.map((a) => ({ c: SEV[a.severity] || 'var(--warn)', t: `${a.device_id} · ${a.name}`, s: a.cause || a.severity, time: tsHHMM(a.raised_at) })),
-    ...inc.map((i) => { const m = AGENT_META[agentKey(i.assignee)]; return { c: m ? m.color : 'var(--warn)', t: i.title, s: `${i.incident_id} · ${String(i.status || '').replace('_', ' ')}${m ? ' · ' + m.name : ''}`, time: tsHHMM(i.updated_at || i.created_at), click: i.targets }; }),
+    ...alarms.map((a) => ({ c: SEV[a.severity] || 'var(--warn)', t: `${a.device_id} · ${a.name}`, s: a.cause || a.severity, time: tsHHMM(a.raised_at), click: selectionForPick(equipmentInfo(normId(a.device_id)), inc, selected?.incidentId) })),
+    ...anomalies.map(a => ({ c: 'var(--warn)', t: a.rule || 'Anomaly', s: [a.anomaly_id, ...(a.targets || [])].join(' · '), time: tsHHMM(a.detected_at), click: caseSelection(inc.find(i => i.incident_id === a.incident_id) || { ...a, status: '' }) })),
+    ...inc.map((i) => { const m = AGENT_META[agentKey(i.assignee)]; return { c: m ? m.color : 'var(--warn)', t: i.title, s: `${i.incident_id} · ${String(i.status || '').replace('_', ' ')}${m ? ' · ' + m.name : ''}`, time: tsHHMM(i.updated_at || i.created_at), click: caseSelection(i) }; }),
   ];
   $('evl').innerHTML = rows.length ? rows.map((r, n) => `<li class="${r.click ? 'click' : ''}" data-n="${n}"><i style="background:${r.c}"></i><span>${esc(r.t)}<small>${esc(r.s)}</small></span><time class="mono">${esc(r.time)}</time></li>`).join('') : '<li><i style="background:var(--ok)"></i><span>No active alarms or open incidents</span><time></time></li>';
   $('evl').querySelectorAll('li.click').forEach((li) => li.addEventListener('click', () => {
-    const r = rows[+li.dataset.n]; const p = (r.click || []).map(normId).map(parseStr).filter(Boolean)[0];
-    if (p && map3d) map3d.selectString(p.inv - 1, p.pv - 1);
+    selectOnMap(rows[+li.dataset.n].click);
   }));
 }
 
@@ -607,7 +637,7 @@ bus.on('store:realtime', () => { paintPower(); headerStatus(); });
 bus.on('store:telemetry', () => { paintBattery(); paintSky(); paintMap(); fillDays(); if (selected) renderInfo(); });
 bus.on('store:forecast', paintForecast);
 bus.on('store:alarms', () => { paintEvents(); headerStatus(); });
-bus.on('store:incidents', () => { paintEvents(); headerStatus(); paintCases(); loadTimelines(); collectDroneTasks(); });
+bus.on('store:incidents', () => { loadAnomalies(); paintEvents(); headerStatus(); paintCases(); loadTimelines(); collectDroneTasks(); });
 bus.on('store:tickets', paintTickets);
 bus.on('store:approvals', paintApprovals);
 bus.on('store:agents', () => { if (openAgent) renderAgentCard(); });
@@ -626,6 +656,7 @@ connectEvents();
 startStore();
 loadCases();
 const waitClock = setInterval(() => { if (clock.ready) { clearInterval(waitClock); fillDays(); drawChart(); } }, 300);
+if (parent !== window) parent.postMessage({ type: 'vsf:map-ready' }, location.origin);
 window.__dash = { store, get map() { return map3d; } };
 
 

@@ -6,6 +6,13 @@ import CSS from './agents.css';
 import {clay} from './avatar.js';
 import {KEY, mentionsFor, timeline, workItems} from './group.js';
 
+import {selectionLabel} from '../../command-centre/src/shared/mapLink.js';
+let activeCase = null, farmTime = null;
+export function setAgentContext(info, ms) {
+  activeCase = info; farmTime = ms;
+  const label = document.getElementById('agCaseContext');
+  if (label) label.textContent = [ms == null ? '' : time(ms), selectionLabel(info)].filter(Boolean).join(' · ');
+}
 export const AGENTS = [
   {key: 'mgr', name: 'Farm Manager', role: 'Coordinator · approvals and case closure', color: '#7c5ce0',
     asks: ['What did you approve today?', 'What are you waiting on?', 'What is it costing us?'],
@@ -36,7 +43,7 @@ const nameOf = (key) => agent(key)?.name || 'An agent';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const time = (iso) => iso ? new Date(iso).toLocaleTimeString('en-GB', {timeZone: 'Asia/Kuala_Lumpur', hour: '2-digit', minute: '2-digit'}) : '';
 const oneLine = (s, n = 90) => { const t = String(s || '').replace(/\s+/g, ' ').replace(/\*\*/g, '').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
-const ID = /\b(?:INC|T|APR|VT|ISO|CMD|RPT|ALM|ANO)-\d{3,}\b|\bINV-\d{2}(?:\.PV\d{2}(?:\.M\d{2})?)?\b/g;
+const ID = /\b(?:INC|T|APR|VT|ISO|CMD|RPT|ALM|ANO)-\d{3,}\b|\b(?:ESS|EMI|METER)-01\b|\bINV-\d{2}(?:[. ]PV\d{2}(?:\.M\d{2})?)?\b/g;
 
 const ICONS = {
   shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
@@ -91,7 +98,9 @@ export function rich(text) {
   const inline = (s) => esc(s)
     .replace(/`([^`]+)`/g, (m, code) => EVIDENCE.test(code) ? code : `<code>${code}</code>`)
     .replace(EVIDENCE_ANY, (id, n) => `<span class="ag-src" title="${id}">source ${n}</span>`)
-    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(ID, (id) => `<span class="ag-id">${id}</span>`);
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(ID, (id) => /^(INC|INV|EMI|ESS|METER)-/.test(id)
+      ? `<button type="button" class="ag-id" data-case-ref="${id.replace(' ', '.')}" title="Open ${id}">${id}</button>`
+      : `<span class="ag-id">${id}</span>`);
   return blocks.map((b) => b.list ? `<ul>${b.list.map((i) => `<li>${inline(i)}</li>`).join('')}</ul>` : `<p>${inline(b.p)}</p>`).join('');
 }
 
@@ -209,9 +218,10 @@ async function send(text) {
   const key = S.who, d = S.data[key] ||= {};
   text = text.trim();
   if (!text || S.sending) return;
+  if (activeCase?.incidentId && !text.includes(activeCase.incidentId)) text += '\n\nCase: ' + selectionLabel(activeCase);
   S.sending = true; d.sendError = null;
   const mentions = key === 'group' ? mentionsFor(S.replyTo) : undefined;
-  const pending = {request: {text, mentions: mentions || [], farm_time: new Date().toISOString()}, task: {state: 'running'}, local: true};
+  const pending = {request: {text, mentions: mentions || [], farm_time: farmTime == null ? null : new Date(farmTime).toISOString()}, task: {state: 'running'}, local: true};
   d.turns = [...(d.turns || []), pending];
   renderChat(); $('agInput').value = '';
   try {
@@ -580,7 +590,7 @@ export function mountAgents() {
     const css = document.createElement('style'); css.textContent = CSS; document.head.append(css);
     document.body.insertAdjacentHTML('beforeend', `<section id="agents" aria-label="Agents">
       <div id="agList" role="navigation" aria-label="Agents"></div>
-      <main class="ag-chat"><header class="ag-top"><span id="agHead" class="ag-pillhead"></span></header>
+      <main class="ag-chat"><header class="ag-top"><span id="agHead" class="ag-pillhead"></span><small id="agCaseContext" class="ag-note"></small></header>
         <div id="agLog" class="ag-log" aria-live="polite"></div>
         <div id="agAsks" class="ag-asks"></div>
         <form id="agForm" class="ag-form"><textarea id="agInput" rows="2" aria-label="Message"></textarea>
@@ -672,7 +682,7 @@ export function mountAgents() {
     $('agSide').addEventListener('submit', (e) => { if (e.target.id === 'agMcpForm') { e.preventDefault(); addMcp(e.target); } });
     $('agForm').addEventListener('submit', (e) => { e.preventDefault(); send($('agInput').value); });
     $('agInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send($('agInput').value); } });
-    renderAll();
+    renderAll(); setAgentContext(activeCase, farmTime);
     Promise.all([loadChat('group'), loadFeed(), loadIncidents(), ...AGENTS.map((a) => Promise.all([loadChat(a.key), loadRuns(a.key)]))]).then(renderAll);
     select(S.who);
     S.timer = setInterval(refresh, REFRESH_MS);
